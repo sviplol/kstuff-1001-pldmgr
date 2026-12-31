@@ -1,0 +1,70 @@
+name: Build pldmgr CN
+
+on:
+  push:
+    branches: [main, cn]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Build React frontend (CN default)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          VERSION=$(grep '#define MENU_VERSION' ../include/pldmgr.h | awk '{print $3}' | tr -d '"' | tr -d '\r')
+          COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "dev")
+          DATE=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+          sed -i "s|\[\[TITLE_PLACEHOLDER\]\]|载荷管理器 v${VERSION} 中文版 (10.01适配, ${COMMIT}, ${DATE})|g" dist/index.html
+          sed -i "s|\[\[BUILD_DATE\]\]|${DATE}|g" dist/cache.appcache 2>/dev/null || true
+          test -f dist/index.html
+
+      - name: Generate asset headers
+        run: |
+          python3 tools/gen_assets.py frontend/dist/index.html include/assets_index_html.h index_html
+          test -f frontend/dist/cache.appcache && python3 tools/gen_assets.py frontend/dist/cache.appcache include/assets_cache_appcache.h cache_appcache || echo "no appcache"
+          test -f frontend/dist/favicon.svg && python3 tools/gen_assets.py frontend/dist/favicon.svg include/assets_favicon_svg.h favicon_svg || echo "no favicon"
+          test -f frontend/dist/icon.png && python3 tools/gen_assets.py frontend/dist/icon.png include/assets_icon_png.h icon_png || echo "no icon"
+
+      - name: Download CA bundle
+        run: |
+          wget -qO include/cacert.pem https://curl.se/ca/cacert.pem
+          python3 tools/gen_assets.py include/cacert.pem include/assets_cacert_pem.h cacert_pem
+          rm include/cacert.pem
+
+      - name: Build PS5 SDK + deps (docker)
+        run: |
+          docker build -t ps5-payload-sdk-pldmgr -f Dockerfile.sdk .
+          docker run --rm -v "$GITHUB_WORKSPACE":/src -w /src ps5-payload-sdk-pldmgr make clean all
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          VERSION=$(grep '#define MENU_VERSION' include/pldmgr.h | awk '{print $3}' | tr -d '"' | tr -d '\r')
+          cp pldmgr.elf "dist/pldmgr_v${VERSION}_1001_cn.elf"
+          (cd dist && sha256sum "pldmgr_v${VERSION}_1001_cn.elf" > "pldmgr_v${VERSION}_1001_cn.elf.sha256")
+          ls -la dist/
+
+      - name: Save artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pldmgr-1001-cn
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
